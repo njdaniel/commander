@@ -1,8 +1,8 @@
 # Local setup and verification
 
 Commander Alpha 0.1 supports local native Linux X11 desktop interaction. Windows supports package
-installation and mock tests. Native Wayland and XWayland input are disabled. The current Pop!_OS
-24.04 COSMIC default session is Wayland. Use a separate native X11 desktop or a supported
+installation and mock tests. Native desktop discovery, capture, and input are unavailable on
+Wayland and XWayland. The current Pop!_OS 24.04 COSMIC default session is Wayland. Use a separate native X11 desktop or a supported
 workstation for the live-game demonstration. Use Xvfb for automated tests.
 
 ```bash
@@ -11,9 +11,9 @@ uv run commander platform-status
 uv run commander list-windows
 ```
 
-Commander requires a local `DISPLAY`, `XDG_SESSION_TYPE=x11`, an EWMH-compatible window manager,
-and XTEST. Native X11 sessions normally provide these environment variables. Use your desktop's
-actual session type. If using a local authentication file, preserve `XAUTHORITY` when starting the
+Commander requires a local `DISPLAY` with a single X11 screen, `XDG_SESSION_TYPE=x11`, an
+EWMH-compatible window manager, and XTEST. A nonempty `WAYLAND_DISPLAY` disables desktop access.
+Use your desktop's actual session type. If using a local authentication file, preserve `XAUTHORITY` when starting the
 client. Install the game through its legitimate distribution and run it normally in windowed
 mode. Keep it fully on screen with no overlays and use the same user for the game and Commander.
 
@@ -31,6 +31,7 @@ mode. Keep it fully on screen with no overlays and use the same user for the gam
 5. Read the session ID from `get_session_status`. Latch the stop from a separate local terminal
    with `uv run commander emergency-stop SESSION_ID`. Verify further actions refuse. If the
    server used `--artifacts`, pass the same path here. The CLI returns without waiting for MCP.
+   The latch blocks the next guarded input step. A platform call already in progress can finish.
    Start a new MCP subprocess to continue.
 6. Inspect `actions.jsonl` under the session directory. Each admitted request has a timestamp and
    paired outcome. Invalid MCP argument schemas are rejected before reaching the session.

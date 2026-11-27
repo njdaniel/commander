@@ -19,9 +19,9 @@
 ## Fortress Italy through Steam and Proton
 
 Fortress Italy is Steam app 2551110, described as a Windows/OpenGL game and listed as Playable
-on Steam Deck. Valve's published compatibility review criteria and the SteamDB mirror describe
-a Deck test using a specific game build and Proton runtime. This supports testing regular
-Steam/Proton on a native X11 workstation, where actual title, executable evidence, focus, capture,
+on Steam Deck. SteamDB mirrors Valve's August 6, 2025 review of game build 12158163 on
+Proton 9.0-4RC. This supports testing Steam/Proton on a native X11 workstation, where actual
+title, executable evidence, focus, capture,
 and input still need confirmation. [Steam game listing](https://store.steampowered.com/app/2551110/Combat_Mission_Fortress_Italy/) · [Steam Deck review criteria](https://partner.steamgames.com/doc/steamhardware/compat?l=english) · [Mirrored compatibility metadata](https://steamdb.info/app/2551110/config/) · [Valve Proton](https://github.com/ValveSoftware/Proton)
 
 Local installation metadata showed Steam build 20982441 and an existing compatibility prefix
