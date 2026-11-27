@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Python 3.12 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.11.27'
+          python-version: '3.12'
+      - run: uv sync --locked
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync pyright
+      - run: uv run --no-sync pytest
+      - name: Verify native X11 on an isolated display
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v Xvfb || ! command -v xauth; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb xauth
+          fi
+          xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 COMMANDER_TEST_X11=1 \
+            uv run --no-sync pytest -q tests/test_x11.py
+      - run: uv build
+      - name: Install built wheel and check entry points
+        shell: bash
+        run: |
+          wheel=(dist/*.whl)
+          uv tool run --python 3.12 --from "./${wheel[0]}" commander --help
+          uv tool run --python 3.12 --from "./${wheel[0]}" commander-mcp --help

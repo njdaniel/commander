@@ -1,0 +1,230 @@
+import json
+from collections.abc import Callable
+from pathlib import Path
+from threading import Event
+from uuid import uuid4
+
+import pytest
+
+from commander.artifacts import LocalArtifacts
+from commander.desktop_input import DesktopInput
+from commander.games import FortressItaly
+from commander.interfaces import Refused, Screenshot
+from commander.models import Bounds, Capabilities, Click, Key, Move, Press, Scroll, SessionConfig
+from commander.models import Window as DesktopWindow
+from commander.session import GameSession
+
+GAME = DesktopWindow(
+    id="0x40",
+    title="Combat Mission: Fortress Italy",
+    window_class="wine/CM Fortress Italy.exe",
+    process_id=42,
+    executable=r"C:\Steam\CM Fortress Italy.exe",
+    bounds=Bounds(x=100, y=200, width=640, height=400),
+)
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+class MockDesktop(DesktopInput):
+    capabilities = Capabilities(
+        platform="x11", discovery=True, screenshots=True, mouse=True, keyboard=True
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.window: DesktopWindow | None = GAME
+        self.focused = True
+        self.unobscured = True
+        self.pointer_over_game = True
+        self.events: list[tuple[object, ...]] = []
+        self.after_move: Callable[[], None] = lambda: None
+        self.on_press: Callable[[], None] = lambda: None
+
+    def list_windows(self) -> list[DesktopWindow]:
+        return [self.window] if self.window else []
+
+    def get_window(self, window_id: str) -> DesktopWindow | None:
+        return self.window if self.window and self.window.id == window_id else None
+
+    def has_focus(self, window: DesktopWindow) -> bool:
+        return self.focused
+
+    def point_targets(self, window: DesktopWindow, x: int, y: int) -> bool:
+        return self.unobscured
+
+    def pointer_targets(self, window: DesktopWindow, x: int, y: int) -> bool:
+        return self.pointer_over_game
+
+    def grab(self, bounds: Bounds) -> Screenshot:
+        return Screenshot(PNG, bounds.width, bounds.height)
+
+    def move(self, x: int, y: int) -> None:
+        self.events.append(("move", x, y))
+        self.after_move()
+
+    def key(self, key: Key, *, down: bool) -> None:
+        self.events.append(("key", key, down))
+        if down:
+            self.on_press()
+
+    def button(self, button: int, *, down: bool) -> None:
+        self.events.append(("button", button, down))
+        if down:
+            self.on_press()
+
+
+@pytest.fixture
+def setup(tmp_path: Path) -> tuple[GameSession, MockDesktop, LocalArtifacts]:
+    return build_session(tmp_path)
+
+
+def build_session(tmp_path: Path) -> tuple[GameSession, MockDesktop, LocalArtifacts]:
+    desktop = MockDesktop()
+    session_id = uuid4()
+    artifacts = LocalArtifacts(tmp_path, session_id)
+    session = GameSession(
+        desktop,
+        desktop,
+        desktop,
+        FortressItaly(),
+        artifacts,
+        SessionConfig(),
+        artifacts.directory / "STOP",
+        session_id,
+    )
+    return session, desktop, artifacts
+
+
+def test_attach_and_only_use_matching_identity(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+) -> None:
+    session, desktop, _ = setup
+    with pytest.raises(Refused, match="Attach"):
+        session.execute(Press(key="left"))
+    desktop.window = GAME.model_copy(update={"executable": "Launcher.exe"})
+    with pytest.raises(Refused, match="identity"):
+        session.attach(GAME.id)
+    desktop.window = GAME
+    assert session.attach(GAME.id).focused
+    with pytest.raises(Refused, match="Detach"):
+        session.attach(GAME.id)
+    desktop.window = GAME.model_copy(update={"process_id": 43})
+    with pytest.raises(Refused, match="changed"):
+        session.execute(Press(key="left"))
+    assert session.detach().state == "detached"
+    assert desktop.events == []
+
+
+def test_screenshot_contains_evidence_and_empty_recognition(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+) -> None:
+    session, desktop, _ = setup
+    session.attach(GAME.id)
+    observation, shot = session.screenshot()
+    assert Path(observation.artifact).read_bytes() == shot.png
+    assert observation.width == 640
+    assert observation.recognized == ()
+    assert observation.captured_at.utcoffset() is not None
+    desktop.focused = False
+    with pytest.raises(Refused, match="focus"):
+        session.screenshot()
+
+
+def test_focus_loss_between_pointer_move_and_click(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+) -> None:
+    session, desktop, _ = setup
+    session.attach(GAME.id)
+    desktop.after_move = lambda: setattr(desktop, "focused", False)
+    with pytest.raises(Refused, match="focus"):
+        session.execute(Click(x=2, y=3))
+    assert desktop.events == [("move", 102, 203)]
+
+
+@pytest.mark.parametrize("obscured", [True, False])
+def test_obscured_or_off_window_coordinates(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+    obscured: bool,
+) -> None:
+    session, desktop, _ = setup
+    session.attach(GAME.id)
+    desktop.unobscured = not obscured
+    with pytest.raises(Refused, match="obscured" if obscured else "inside"):
+        session.execute(Move(x=0 if obscured else GAME.bounds.width, y=0))
+    assert desktop.events == []
+
+
+def test_cleanup_and_audit_when_button_press_fails(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+) -> None:
+    session, desktop, artifacts = setup
+    session.attach(GAME.id)
+
+    def fail() -> None:
+        raise OSError("button failed")
+
+    desktop.on_press = fail
+    with pytest.raises(OSError, match="button failed"):
+        session.execute(Click(x=2, y=3))
+    assert desktop.events == [("move", 102, 203), ("button", 1, True), ("button", 1, False)]
+    records = [
+        json.loads(line)
+        for line in (artifacts.directory / "actions.jsonl").read_text().splitlines()
+    ]
+    assert [entry["result"] for entry in records] == [
+        "requested",
+        "succeeded",
+        "requested",
+        "failed",
+    ]
+    assert records[-1]["request_id"] == records[-2]["request_id"]
+    assert records[-1]["timestamp"]
+
+
+@pytest.mark.parametrize("emergency", [True, False])
+def test_local_stop_or_cancellation_between_scroll_steps(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts], emergency: bool
+) -> None:
+    session, desktop, _ = setup
+    status = session.attach(GAME.id)
+    cancelled = Event()
+    if emergency:
+        desktop.on_press = Path(status.emergency_stop_file).touch
+    else:
+        desktop.on_press = cancelled.set
+    with pytest.raises(Refused, match="stopped" if emergency else "cancelled"):
+        session.execute(Scroll(x=2, y=3, steps=5), cancelled)
+    assert desktop.events == [("move", 102, 203), ("button", 4, True), ("button", 4, False)]
+    if emergency:
+        Path(status.emergency_stop_file).unlink()
+        assert session.status().state == "stopped"
+
+
+def test_rate_limit_and_stop(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, desktop, _ = setup
+    monkeypatch.setattr("commander.session.monotonic", lambda: 10.0)
+    session.attach(GAME.id)
+    session.execute(Press(key="left"))
+    with pytest.raises(Refused, match="rate limit"):
+        session.execute(Press(key="right"))
+    assert session.stop().state == "stopped"
+    with pytest.raises(Refused, match="stopped"):
+        session.execute(Press(key="right"))
+    assert desktop.events == [("key", "left", True), ("key", "left", False)]
+
+
+def test_deadline_checked_between_mouse_move_and_click(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, desktop, _ = setup
+    now = [10.0]
+    monkeypatch.setattr("commander.session.monotonic", lambda: now[0])
+    session.attach(GAME.id)
+    desktop.after_move = lambda: now.append(now.pop() + 3)
+    with pytest.raises(Refused, match="deadline"):
+        session.execute(Click(x=0, y=0))
+    assert desktop.events == [("move", 100, 200)]
