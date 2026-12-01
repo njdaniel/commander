@@ -175,6 +175,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "jeepney" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "ruff" },
@@ -192,6 +193,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "jeepney", specifier = ">=0.9,<1" },
     { name = "pyright", specifier = ">=1.1.400,<2" },
     { name = "pytest", specifier = ">=8,<10" },
     { name = "ruff", specifier = ">=0.12,<1" },
