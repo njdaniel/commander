@@ -1,7 +1,9 @@
 import json
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -9,7 +11,7 @@ import pytest
 from commander.artifacts import LocalArtifacts
 from commander.desktop_input import DesktopInput
 from commander.games import FortressItaly
-from commander.interfaces import Refused, Screenshot
+from commander.interfaces import PointerGrant, Refused, Screenshot
 from commander.models import Bounds, Capabilities, Click, Key, Move, Press, Scroll, SessionConfig
 from commander.models import Window as DesktopWindow
 from commander.session import GameSession
@@ -49,7 +51,10 @@ class MockDesktop(DesktopInput):
     def has_focus(self, window: DesktopWindow) -> bool:
         return self.focused
 
-    def request_pointer_access(self) -> None:
+    def begin_pointer_access(self) -> Callable[[], PointerGrant] | None:
+        return None
+
+    def finish_pointer_access(self, grant: PointerGrant) -> None:
         pass
 
     def close_pointer_access(self) -> None:
@@ -288,11 +293,20 @@ def test_pointer_grant_requires_attachment_and_closes_after_cancellation_or_stop
     cancelled = Event()
     calls: list[str] = []
 
-    def grant() -> None:
+    grant = Mock()
+    grant.close.side_effect = lambda: calls.append("grant-close")
+
+    def open_grant() -> PointerGrant:
         calls.append("grant")
         cancelled.set()
+        return grant
 
-    monkeypatch.setattr(desktop, "request_pointer_access", grant)
+    monkeypatch.setattr(desktop, "begin_pointer_access", lambda: open_grant)
+
+    def install(_grant: PointerGrant) -> None:
+        calls.append("install")
+
+    monkeypatch.setattr(desktop, "finish_pointer_access", install)
     monkeypatch.setattr(desktop, "close_pointer_access", lambda: calls.append("close"))
 
     with pytest.raises(Refused, match="Attach a validated game window"):
@@ -302,9 +316,85 @@ def test_pointer_grant_requires_attachment_and_closes_after_cancellation_or_stop
     session.attach(GAME.id)
     with pytest.raises(Refused, match="cancelled"):
         session.request_pointer_access(cancelled)
-    assert calls == ["grant", "close"]
+    assert calls == ["grant", "grant-close", "close"]
 
     status = session.request_pointer_access()
     Path(status.emergency_stop_file).touch()
     assert session.status().state == "stopped"
-    assert calls == ["grant", "close", "grant", "close"]
+    assert calls == ["grant", "grant-close", "close", "grant", "install", "close"]
+
+
+def test_release_failure_stops_session_and_closes_pointer_grant(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, desktop, _ = setup
+    closed: list[str] = []
+    monkeypatch.setattr(desktop, "close_pointer_access", lambda: closed.append("close"))
+    session.attach(GAME.id)
+
+    def fail_release() -> None:
+        raise OSError("release failed")
+
+    monkeypatch.setattr(desktop, "release_all", fail_release)
+    with pytest.raises(OSError, match="release failed"):
+        session.execute(Click(x=2, y=3))
+    assert closed == ["close"]
+    assert session.status().state == "stopped"
+
+
+def test_unreadable_stop_latch_closes_pointer_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    desktop = MockDesktop()
+    session_id = uuid4()
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("")
+    session = GameSession(
+        desktop,
+        desktop,
+        desktop,
+        FortressItaly(),
+        LocalArtifacts(tmp_path, session_id),
+        SessionConfig(),
+        blocker / "STOP",  # stat() raises NotADirectoryError, not FileNotFoundError
+        session_id,
+    )
+    closed: list[str] = []
+    monkeypatch.setattr(desktop, "close_pointer_access", lambda: closed.append("close"))
+    with pytest.raises(Refused, match="emergency stop latch"):
+        session.status()
+    assert closed == ["close"]
+
+
+def test_pointer_prompt_does_not_block_stop(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, desktop, _ = setup
+    prompt_open, answered = Event(), Event()
+    grant = Mock()
+    finish = Mock()
+
+    def open_grant() -> PointerGrant:
+        prompt_open.set()
+        assert answered.wait(5)
+        return grant
+
+    monkeypatch.setattr(desktop, "begin_pointer_access", lambda: open_grant)
+    monkeypatch.setattr(desktop, "finish_pointer_access", finish)
+    session.attach(GAME.id)
+
+    with ThreadPoolExecutor(2) as pool:
+        request = pool.submit(session.request_pointer_access)
+        assert prompt_open.wait(5)
+        try:
+            # Before the fix this call waited on the session lock until the prompt closed.
+            stopped = pool.submit(session.stop).result(timeout=2)
+        finally:
+            answered.set()
+        assert stopped.state == "stopped"
+        with pytest.raises(Refused, match="Session stopped"):
+            request.result(timeout=5)
+    finish.assert_not_called()
+    grant.close.assert_called_once()

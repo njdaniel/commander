@@ -62,7 +62,7 @@ class GameSession:
             except FileNotFoundError:
                 pass
             except OSError as exc:
-                self._stopped.set()
+                self._latch_stop()
                 raise Refused("Could not verify the emergency stop latch.") from exc
             else:
                 self._stopped.set()
@@ -182,19 +182,31 @@ class GameSession:
                 raise Refused("Pointer access request cancelled.")
 
         def run() -> SessionStatus:
-            check_cancelled()
-            self._current_window()
-            self.platform.request_pointer_access()
-            try:
+            with self._lock:
                 check_cancelled()
-                self._current_window()
-                return self.status()
-            except BaseException:
-                self.platform.close_pointer_access()
-                raise
+                window = self._current_window()
+                open_grant = self.platform.begin_pointer_access()
+            # Wait for the operator's answer without the session lock so that status, stop,
+            # detach, and release calls stay responsive while the prompt is open.
+            grant = open_grant() if open_grant is not None else None
+            with self._lock:
+                try:
+                    check_cancelled()
+                    if self._current_window().identity() != window.identity():
+                        raise Refused("The attached window changed during the pointer request.")
+                    if grant is not None:
+                        pending, grant = grant, None
+                        self.platform.finish_pointer_access(pending)
+                    return self.status()
+                except BaseException:
+                    if grant is not None:
+                        grant.close()
+                    self.platform.close_pointer_access()
+                    raise
 
         with self._lock:
-            return self._audit("request_pointer_access", {}, self._window_id(), run)
+            window_id = self._window_id()
+        return self._audit("request_pointer_access", {}, window_id, run)
 
     def screenshot(self) -> tuple[Observation, Screenshot]:
         def run() -> tuple[Observation, Screenshot]:
@@ -266,11 +278,16 @@ class GameSession:
         with self._lock:
             self._audit(action.kind, action.model_dump(mode="json"), self._window_id(), run)
 
+    def _latch_stop(self) -> None:
+        # Every path into the stopped state must also end the desktop pointer grant.
+        self._stopped.set()
+        self.platform.close_pointer_access()
+
     def _release_owned(self) -> None:
         try:
             self._inputs.release_all()
         except Exception:
-            self._stopped.set()
+            self._latch_stop()
             raise
 
     def _close_pointer_access(self) -> None:

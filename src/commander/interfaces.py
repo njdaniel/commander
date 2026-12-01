@@ -15,6 +15,10 @@ class Refused(CommanderError):
     """A validated request violated a session or platform precondition."""
 
 
+class PointerGrant(Protocol):
+    def close(self) -> None: ...
+
+
 class PlatformBackend(Protocol):
     @property
     def capabilities(self) -> Capabilities: ...
@@ -23,7 +27,18 @@ class PlatformBackend(Protocol):
     def has_focus(self, window: Window) -> bool: ...
     def pointer_targets(self, window: Window, x: int, y: int) -> bool: ...
     def point_targets(self, window: Window, x: int, y: int) -> bool: ...
-    def request_pointer_access(self) -> None: ...
+    def begin_pointer_access(self) -> Callable[[], PointerGrant] | None:
+        """Validate a pointer request and return a blocking opener, or None if none is needed.
+
+        The session calls the opener without its lock while the operator answers a prompt,
+        so the opener must not touch state shared with other platform calls.
+        """
+        ...
+
+    def finish_pointer_access(self, grant: PointerGrant) -> None:
+        """Install an opened grant, or close it and refuse."""
+        ...
+
     def close_pointer_access(self) -> None: ...
 
 

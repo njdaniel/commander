@@ -3,7 +3,7 @@
 import os
 import re
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from typing import Protocol
@@ -11,7 +11,14 @@ from uuid import uuid4
 
 from commander.artifacts import LocalArtifacts
 from commander.games import DesktopHarness, FortressItaly
-from commander.interfaces import CaptureBackend, InputBackend, PlatformBackend, Refused, Screenshot
+from commander.interfaces import (
+    CaptureBackend,
+    InputBackend,
+    PlatformBackend,
+    PointerGrant,
+    Refused,
+    Screenshot,
+)
 from commander.models import Action, Bounds, Capabilities, SessionConfig, Window
 from commander.session import GameSession
 
@@ -49,7 +56,11 @@ class UnsupportedDesktop:
     def pointer_targets(self, window: Window, x: int, y: int) -> bool:
         return False
 
-    def request_pointer_access(self) -> None:
+    def begin_pointer_access(self) -> Callable[[], PointerGrant] | None:
+        raise Refused(self._reason)
+
+    def finish_pointer_access(self, grant: PointerGrant) -> None:
+        grant.close()
         raise Refused(self._reason)
 
     def close_pointer_access(self) -> None:
