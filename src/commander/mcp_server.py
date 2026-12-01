@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from threading import Event
+from typing import Annotated
 
 import typer
 from mcp.server.fastmcp import FastMCP, Image
@@ -67,6 +68,16 @@ def create_server(session: GameSession) -> FastMCP:
         """Release Commander-owned inputs and detach the game window."""
         return await asyncio.to_thread(session.detach)
 
+    @server.tool()
+    async def request_pointer_access() -> SessionStatus:
+        """Open the desktop portal's mouse permission prompt for an attached XWayland game."""
+        cancelled = Event()
+        try:
+            return await asyncio.to_thread(session.request_pointer_access, cancelled)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
     @server.tool(structured_output=False)
     async def capture_screenshot() -> CallToolResult:
         """Save a focused game-area PNG and return inline image evidence with metadata."""
@@ -122,12 +133,17 @@ def serve(
     actions_per_second: float = 5,
     action_timeout_seconds: float = 2,
     test_window: bool = False,
+    xwayland_keyboard: Annotated[
+        bool, typer.Option(help="Opt in to experimental XWayland keyboard taps.")
+    ] = False,
 ) -> None:
     """Run Commander over local MCP stdio."""
     config = SessionConfig(
         actions_per_second=actions_per_second, action_timeout_seconds=action_timeout_seconds
     )
-    with open_session(artifacts, config, test_window=test_window) as session:
+    with open_session(
+        artifacts, config, test_window=test_window, xwayland_keyboard=xwayland_keyboard
+    ) as session:
         create_server(session).run(transport="stdio")
 
 

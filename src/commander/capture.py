@@ -5,11 +5,12 @@ from mss.exception import ScreenShotError
 from mss.tools import to_png
 
 from commander.interfaces import Refused, Screenshot
-from commander.models import Bounds
+from commander.models import Window
 
 
 class DesktopCapture:
-    def grab(self, bounds: Bounds) -> Screenshot:
+    def grab(self, window: Window) -> Screenshot:
+        bounds = window.bounds
         try:
             capture = MSS()
             with capture:

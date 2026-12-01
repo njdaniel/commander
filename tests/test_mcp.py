@@ -21,6 +21,7 @@ def test_mcp_tool_contracts(tmp_path: Path) -> None:
                 "get_session_status",
                 "attach_game",
                 "detach_game",
+                "request_pointer_access",
                 "capture_screenshot",
                 "get_game_capabilities",
                 "click",

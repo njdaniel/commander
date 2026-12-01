@@ -1,38 +1,133 @@
-"""Native X11 window discovery and XTEST desktop input."""
+"""X11 desktop interaction and consent-based XWayland pointer input."""
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+from collections.abc import Callable
 from pathlib import Path
+from time import monotonic, sleep
 
+from jeepney.wrappers import DBusErrorResponse
+from mss.screenshot import ScreenShot
+from mss.tools import to_png
 from Xlib import XK, X, Xatom, display, error
 from Xlib.ext import xtest
 from Xlib.xobject.drawable import Window as XWindow
 
+from commander.capture import DesktopCapture
 from commander.desktop_input import DesktopInput
-from commander.interfaces import Refused
-from commander.models import Bounds, Capabilities, Key, Window
+from commander.interfaces import Refused, Screenshot
+from commander.models import Action, Bounds, Capabilities, Key, Move, Window
+from commander.platform.emulated_pointer import EmulatedPointer
+from commander.platform.wayland_pointer import WaylandPointer
 
 
 class X11Desktop(DesktopInput):
-    capabilities = Capabilities(
-        platform="x11", discovery=True, screenshots=True, mouse=True, keyboard=True
-    )
-
-    def __init__(self) -> None:
+    def __init__(self, *, wayland: bool = False, xwayland_keyboard: bool = False) -> None:
         super().__init__()
         self._display = display.Display()
-        if self._display.screen_count() != 1:
+        try:
+            if self._display.screen_count() != 1:
+                raise Refused("Alpha requires a single X11 screen.")
+            xwayland = "XWAYLAND" in self._display.list_extensions()
+            if xwayland != wayland:
+                raise Refused("The X server does not match the Linux desktop session type.")
+            has_xtest = self._display.has_extension("XTEST")
+            if not xwayland and not has_xtest:
+                raise Refused("The X11 display does not provide XTEST.")
+        except Exception:
             self._display.close()
-            raise Refused("Alpha requires a single X11 screen.")
-        if "XWAYLAND" in self._display.list_extensions():
-            self._display.close()
-            raise Refused("XWayland input is disabled.")
-        if not self._display.has_extension("XTEST"):
-            self._display.close()
-            raise Refused("The X11 display does not provide XTEST.")
+            raise
+        limitation = None
+        if xwayland:
+            limitation = (
+                "XWayland pointer input requires approval through the Remote Desktop portal."
+            )
+            if not xwayland_keyboard:
+                limitation += " Keyboard input is opt-in with --xwayland-keyboard."
+            elif not has_xtest:
+                limitation += " Keyboard input requires XTEST."
+        self.capabilities = Capabilities(
+            platform="xwayland" if xwayland else "x11",
+            discovery=True,
+            screenshots=True,
+            mouse=not xwayland,
+            keyboard=has_xtest and (not xwayland or xwayland_keyboard),
+            limitation=limitation,
+        )
         self._root: XWindow = self._display.screen().root
+        self._desktop_capture = DesktopCapture()
+        self._pointer: WaylandPointer | None = None
+        self._initial_capabilities = self.capabilities
 
     def close(self) -> None:
-        self._display.close()
+        try:
+            self.close_pointer_access()
+        finally:
+            self._display.close()
+
+    def request_pointer_access(self) -> None:
+        if self.capabilities.platform == "x11":
+            return
+        if self._pointer is not None:
+            self._portal_pointer()
+            return
+        try:
+            pointer = WaylandPointer(self._display_layout())
+        except (DBusErrorResponse, OSError) as exc:
+            raise Refused(f"Could not open the desktop pointer portal: {exc}") from exc
+        self._pointer = pointer
+        self._portal_pointer()
+        keyboard_limitation = (
+            None if self.capabilities.keyboard else "XWayland keyboard input is unavailable."
+        )
+        self.capabilities = self._initial_capabilities.model_copy(
+            update={"mouse": True, "limitation": keyboard_limitation}
+        )
+
+    def _display_layout(self) -> tuple[Bounds, ...]:
+        get_monitors = getattr(self._root, "xrandr_get_monitors", None)
+        if get_monitors is None:
+            # Keep the single-output path on XWayland servers without RandR 1.5.
+            geometry = self._root.get_geometry()
+            return (Bounds(x=0, y=0, width=geometry.width, height=geometry.height),)
+        outputs = [
+            Bounds(
+                x=monitor.x,
+                y=monitor.y,
+                width=monitor.width_in_pixels,
+                height=monitor.height_in_pixels,
+            )
+            for monitor in get_monitors(is_active=True).monitors
+        ]
+        if not outputs:
+            raise Refused("XWayland did not report any active outputs.")
+        return tuple(
+            sorted(outputs, key=lambda output: (output.x, output.y, output.width, output.height))
+        )
+
+    def close_pointer_access(self) -> None:
+        if self._pointer is None:
+            return
+        try:
+            self._pointer.close()
+        finally:
+            self._pointer = None
+            self.capabilities = self._initial_capabilities
+
+    def _portal_pointer(self) -> EmulatedPointer:
+        if self._pointer is None:
+            raise Refused("Request desktop pointer access first.")
+        try:
+            if self._display_layout() != self._pointer.layout:
+                raise Refused("The XWayland display layout changed.")
+            return self._pointer.check_open()
+        except (Refused, DBusErrorResponse, OSError, error.XError) as exc:
+            self.close_pointer_access()
+            raise Refused(f"The desktop pointer session is no longer available: {exc}") from exc
+
+    def perform(self, action: Action, bounds: Bounds, pointer_guard: Callable[[], None]) -> None:
+        super().perform(action, bounds, pointer_guard)
+        if self.capabilities.platform == "xwayland" and isinstance(action, Move):
+            pointer_guard()
 
     def _property(self, window: XWindow, name: str, kind: int):
         return window.get_full_property(self._display.intern_atom(name), kind)
@@ -112,6 +207,11 @@ class X11Desktop(DesktopInput):
 
     def pointer_targets(self, window: Window, x: int, y: int) -> bool:
         pointer = self._root.query_pointer()
+        if self.capabilities.platform == "xwayland":
+            # When native Wayland owns the pointer, XWayland can retain the old coordinates.
+            translated = self._root.translate_coords(self._root.id, x, y)
+            if not isinstance(pointer.child, XWindow) or pointer.child != translated.child:
+                return False
         return (
             pointer.same_screen
             and (pointer.root_x, pointer.root_y) == (x, y)
@@ -135,11 +235,67 @@ class X11Desktop(DesktopInput):
         except error.BadWindow:
             return False
 
+    def grab(self, window: Window) -> Screenshot:
+        if self.capabilities.platform == "x11":
+            return self._desktop_capture.grab(window)
+        return self._grab_drawable(window)
+
+    def _grab_drawable(self, window: Window) -> Screenshot:
+        bounds = window.bounds
+        width, height = bounds.width, bounds.height
+        try:
+            frame = self._resource(int(window.id, 16)).get_image(
+                0, 0, width, height, X.ZPixmap, 0xFFFFFFFF
+            )
+        except (error.BadDrawable, error.BadMatch, error.BadWindow) as exc:
+            raise Refused("XWayland could not read the attached window pixels.") from exc
+
+        info = self._display.display.info
+        screen = self._display.screen()
+        has_bgrx_visual = any(
+            visual.visual_id == frame.visual
+            and (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xFF0000, 0xFF00, 0xFF)
+            for depth in screen.allowed_depths
+            if depth.depth == frame.depth
+            for visual in depth.visuals
+        )
+        packed_32 = any(
+            fmt.depth == frame.depth and fmt.bits_per_pixel == 32 for fmt in info.pixmap_formats
+        )
+        if (
+            info.image_byte_order != X.LSBFirst
+            or not has_bgrx_visual
+            or not packed_32
+            or len(frame.data) != width * height * 4
+        ):
+            raise Refused("XWayland returned an unsupported window pixel format.")
+
+        pixels = ScreenShot(
+            bytearray(frame.data), {"left": 0, "top": 0, "width": width, "height": height}
+        )
+        png = to_png(pixels.rgb, pixels.size)
+        if png is None:
+            raise Refused("PNG encoding failed.")
+        return Screenshot(png, width, height)
+
     def move(self, x: int, y: int) -> None:
+        if self.capabilities.platform == "xwayland":
+            self._portal_pointer().move(x, y)
+            deadline = monotonic() + 0.2
+            while monotonic() < deadline:
+                pointer = self._root.query_pointer()
+                if (pointer.root_x, pointer.root_y) == (x, y) and isinstance(
+                    pointer.child, XWindow
+                ):
+                    return
+                sleep(0.005)
+            raise Refused("XWayland could not verify the requested pointer position.")
         xtest.fake_input(self._display, X.MotionNotify, root=self._root.id, x=x, y=y)
         self._display.sync()
 
     def key(self, key: Key, *, down: bool) -> None:
+        if not self.capabilities.keyboard:
+            raise Refused("Keyboard input is unavailable on this display.")
         names = {
             "up": "Up",
             "down": "Down",
@@ -162,6 +318,11 @@ class X11Desktop(DesktopInput):
         self._display.sync()
 
     def button(self, button: int, *, down: bool) -> None:
+        if self.capabilities.platform == "xwayland":
+            # On revocation, closing the emulated device releases its pressed buttons.
+            if self._pointer is not None or down:
+                self._portal_pointer().button(button, down)
+            return
         xtest.fake_input(self._display, X.ButtonPress if down else X.ButtonRelease, button)
         self._display.sync()
 
