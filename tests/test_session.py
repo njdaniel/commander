@@ -57,6 +57,9 @@ class MockDesktop(DesktopInput):
     def finish_pointer_access(self, grant: PointerGrant) -> None:
         pass
 
+    def refresh_pointer_access(self) -> None:
+        pass
+
     def close_pointer_access(self) -> None:
         pass
 
@@ -398,3 +401,18 @@ def test_pointer_prompt_does_not_block_stop(
             request.result(timeout=5)
     finish.assert_not_called()
     grant.close.assert_called_once()
+
+
+def test_status_refreshes_pointer_grant(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, desktop, _ = setup
+    refreshed: list[str] = []
+    monkeypatch.setattr(desktop, "refresh_pointer_access", lambda: refreshed.append("refresh"))
+    session.status()
+    assert refreshed == ["refresh"]
+    session.stop()
+    refreshed.clear()
+    assert session.status().state == "stopped"
+    assert refreshed == []

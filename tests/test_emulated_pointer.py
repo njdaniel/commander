@@ -103,3 +103,9 @@ def test_lost_device_refuses_every_later_send(libei: Mock, event_type: int, reas
         libei.ei_device_button_button.assert_not_called()
     finally:
         pointer.close()
+
+
+def test_missing_libei_symbol_is_a_clear_refusal(libei: Mock) -> None:
+    del libei.ei_device_scroll_discrete
+    with pytest.raises(Refused, match="lacks ei_device_scroll_discrete"):
+        EmulatedPointer(os.open(os.devnull, os.O_RDONLY), (MAIN,))

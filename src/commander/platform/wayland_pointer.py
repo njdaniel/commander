@@ -117,6 +117,11 @@ class WaylandPointer:
         self._pointer.check_ready()
         return self._pointer
 
+    def release_button(self, button: int) -> None:
+        if self._pointer is None:
+            raise Refused("The desktop pointer session is closed.")
+        self._pointer.button(button, False)
+
     def close(self) -> None:
         try:
             if self._pointer is not None:

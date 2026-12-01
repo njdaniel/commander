@@ -28,7 +28,10 @@ stop state, and the attached window identity, and close the grant if any check f
 Close the grant on every path that stops the session, including a failed input release
 and an unreadable stop latch. libei reports a disconnected, paused, or removed device
 once. Latch that failure so later sends refuse instead of reaching a dead device, and
-close the grant.
+close the grant. Recheck the grant when reporting session status, so a grant revoked from
+the desktop no longer reports the mouse as available. Send a button release without the
+portal and layout checks that guard new input. If the release cannot be sent, close the
+grant, which releases the device's pressed buttons, instead of stopping the session.
 
 This replaces the XWayland pointer decision in [ADR 0004](0004-xwayland-keyboard-input.md).
 The portal API grants a desktop pointer, so the session still owns target validation.

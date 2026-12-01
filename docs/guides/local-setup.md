@@ -14,7 +14,8 @@ uv run commander list-windows
 Commander requires a local single-screen `DISPLAY` and an EWMH-compatible window manager.
 The session environment and the X server must agree on native X11 or XWayland. Native X11
 input also requires XTEST. When launching an MCP client from the desktop session, preserve
-`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` if present, and `XAUTHORITY` if set. Install the game
+`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` if present, `XAUTHORITY` if set, and
+`DBUS_SESSION_BUS_ADDRESS`, which the XWayland mouse portal needs. Install the game
 through its legitimate distribution and run it normally in windowed mode as the same user.
 
 On XWayland, the screenshot reads the attached X11 client drawable and requires focus

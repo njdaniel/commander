@@ -82,7 +82,10 @@ class EmulatedPointer:
                 close(fd)
 
     def _function(self, name: str, result: Any, *args: Any) -> Any:
-        function = getattr(self._lib, "ei_" + name)
+        try:
+            function = getattr(self._lib, "ei_" + name)
+        except AttributeError as exc:
+            raise Refused(f"The installed libei.so.1 lacks ei_{name}. Update libei.") from exc
         function.restype = result
         function.argtypes = args
         return function

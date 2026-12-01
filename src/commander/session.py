@@ -80,6 +80,8 @@ class GameSession:
     def status(self) -> SessionStatus:
         with self._lock:
             stopped = self._is_stopped()
+            if not stopped:
+                self.platform.refresh_pointer_access()
             state = "stopped" if stopped else "attached" if self._window else "detached"
             return SessionStatus(
                 session_id=self._id,
