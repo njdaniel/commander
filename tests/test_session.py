@@ -49,13 +49,20 @@ class MockDesktop(DesktopInput):
     def has_focus(self, window: DesktopWindow) -> bool:
         return self.focused
 
+    def request_pointer_access(self) -> None:
+        pass
+
+    def close_pointer_access(self) -> None:
+        pass
+
     def point_targets(self, window: DesktopWindow, x: int, y: int) -> bool:
         return self.unobscured
 
     def pointer_targets(self, window: DesktopWindow, x: int, y: int) -> bool:
         return self.pointer_over_game
 
-    def grab(self, bounds: Bounds) -> Screenshot:
+    def grab(self, window: DesktopWindow) -> Screenshot:
+        bounds = window.bounds
         return Screenshot(PNG, bounds.width, bounds.height)
 
     def move(self, x: int, y: int) -> None:
@@ -228,3 +235,76 @@ def test_deadline_checked_between_mouse_move_and_click(
     with pytest.raises(Refused, match="deadline"):
         session.execute(Click(x=0, y=0))
     assert desktop.events == [("move", 100, 200)]
+
+
+def test_observation_only_window_rejects_input(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+) -> None:
+    session, desktop, _ = setup
+    desktop.capabilities = Capabilities(
+        platform="xwayland",
+        discovery=True,
+        screenshots=True,
+        mouse=False,
+        keyboard=False,
+        limitation="XWayland input is unverified.",
+    )
+    session.attach(GAME.id)
+    assert session.screenshot()[1].png == PNG
+    with pytest.raises(Refused, match="XWayland input"):
+        session.execute(Press(key="left"))
+    with pytest.raises(Refused, match="XWayland input"):
+        session.execute(Click(x=10, y=10))
+    assert desktop.events == []
+
+
+def test_keyboard_only_window_checks_focus_and_rejects_pointer(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+) -> None:
+    session, desktop, _ = setup
+    desktop.capabilities = Capabilities(
+        platform="xwayland",
+        discovery=True,
+        screenshots=True,
+        mouse=False,
+        keyboard=True,
+        limitation="XWayland pointer input requires compositor-side verification.",
+    )
+    session.attach(GAME.id)
+    with pytest.raises(Refused, match="pointer input"):
+        session.execute(Click(x=10, y=10))
+    session.execute(Press(key="left"))
+    desktop.focused = False
+    with pytest.raises(Refused, match="must have focus"):
+        session.execute(Press(key="right"))
+    assert desktop.events == [("key", "left", True), ("key", "left", False)]
+
+
+def test_pointer_grant_requires_attachment_and_closes_after_cancellation_or_stop(
+    setup: tuple[GameSession, MockDesktop, LocalArtifacts],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, desktop, _ = setup
+    cancelled = Event()
+    calls: list[str] = []
+
+    def grant() -> None:
+        calls.append("grant")
+        cancelled.set()
+
+    monkeypatch.setattr(desktop, "request_pointer_access", grant)
+    monkeypatch.setattr(desktop, "close_pointer_access", lambda: calls.append("close"))
+
+    with pytest.raises(Refused, match="Attach a validated game window"):
+        session.request_pointer_access(cancelled)
+    assert calls == []
+
+    session.attach(GAME.id)
+    with pytest.raises(Refused, match="cancelled"):
+        session.request_pointer_access(cancelled)
+    assert calls == ["grant", "close"]
+
+    status = session.request_pointer_access()
+    Path(status.emergency_stop_file).touch()
+    assert session.status().state == "stopped"
+    assert calls == ["grant", "close", "grant", "close"]

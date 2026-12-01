@@ -66,6 +66,7 @@ class GameSession:
                 raise Refused("Could not verify the emergency stop latch.") from exc
             else:
                 self._stopped.set()
+                self._close_pointer_access()
         return self._stopped.is_set()
 
     def _require_running(self) -> None:
@@ -141,7 +142,7 @@ class GameSession:
     def detach(self) -> SessionStatus:
         def run() -> SessionStatus:
             self._window = None
-            self._release_owned()
+            self._close_pointer_access()
             return self.status()
 
         with self._lock:
@@ -160,22 +161,46 @@ class GameSession:
             and self.platform.has_focus(current)
         )
 
-    def _focused_window(self) -> Window:
+    def _current_window(self) -> Window:
         self._require_running()
         if self._window is None:
             raise Refused("Attach a validated game window first.")
         window = self.platform.get_window(self._window.id)
         if window is None or window.identity() != self._window.identity():
             raise Refused("The attached window changed or closed. Detach and reattach.")
+        return window
+
+    def _focused_window(self) -> Window:
+        window = self._current_window()
         if not self.platform.has_focus(window):
             raise Refused("The attached game window must have focus.")
         return window
+
+    def request_pointer_access(self, cancelled: Event | None = None) -> SessionStatus:
+        def check_cancelled() -> None:
+            if cancelled is not None and cancelled.is_set():
+                raise Refused("Pointer access request cancelled.")
+
+        def run() -> SessionStatus:
+            check_cancelled()
+            self._current_window()
+            self.platform.request_pointer_access()
+            try:
+                check_cancelled()
+                self._current_window()
+                return self.status()
+            except BaseException:
+                self.platform.close_pointer_access()
+                raise
+
+        with self._lock:
+            return self._audit("request_pointer_access", {}, self._window_id(), run)
 
     def screenshot(self) -> tuple[Observation, Screenshot]:
         def run() -> tuple[Observation, Screenshot]:
             window = self._focused_window()
             captured_at = datetime.now(UTC)
-            shot = self._capture.grab(window.bounds)
+            shot = self._capture.grab(window)
             if self._focused_window() != window:
                 raise Refused("The window changed during capture.")
             return Observation(
@@ -201,6 +226,10 @@ class GameSession:
 
         def run() -> None:
             check_live()
+            capabilities = self.platform.capabilities
+            supported = capabilities.keyboard if action.kind == "press_key" else capabilities.mouse
+            if not supported:
+                raise Refused(capabilities.limitation or "Desktop input is unavailable.")
             window = self._focused_window()
             point: tuple[int, int] | None = None
             if isinstance(action, Move | Click | Scroll):
@@ -244,6 +273,12 @@ class GameSession:
             self._stopped.set()
             raise
 
+    def _close_pointer_access(self) -> None:
+        try:
+            self._release_owned()
+        finally:
+            self.platform.close_pointer_access()
+
     def release_inputs(self) -> None:
         with self._lock:
             self._audit("release_all_inputs", {}, self._window_id(), self._release_owned)
@@ -252,7 +287,7 @@ class GameSession:
         self._stopped.set()
 
         def run() -> SessionStatus:
-            self._release_owned()
+            self._close_pointer_access()
             return self.status()
 
         with self._lock:
@@ -261,4 +296,4 @@ class GameSession:
     def close(self) -> None:
         self._stopped.set()
         with self._lock:
-            self._release_owned()
+            self._close_pointer_access()

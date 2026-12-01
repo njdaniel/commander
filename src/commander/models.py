@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 type AuditResult = Literal["requested", "succeeded", "refused", "failed"]
-type PlatformName = Literal["x11", "windows", "unsupported"]
+type PlatformName = Literal["x11", "xwayland", "windows", "unsupported"]
 type Key = Literal[
     "a",
     "b",
