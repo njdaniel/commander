@@ -3,8 +3,9 @@
 Status: Accepted for Alpha 0.1
 
 Alpha selects local native X11 and uses EWMH discovery with X server focus checks. XTEST input
-and MSS capture share the client-area desktop coordinate system. Wayland and XWayland run through
-compositor-specific focus and permissions paths and are disabled. Windows is a packaging and mock
+and MSS capture share the client-area desktop coordinate system. XWayland supports observation
+through the focused X11 client drawable. Native Wayland windows and XWayland input require
+compositor-specific verification. Windows is a packaging and mock
 CI target while its DPI, process ownership, foreground and input behavior are verified separately.
 
 Use explicit window selection plus game-matching evidence. Never force foreground or reach into
