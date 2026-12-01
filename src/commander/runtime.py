@@ -63,6 +63,9 @@ class UnsupportedDesktop:
         grant.close()
         raise Refused(self._reason)
 
+    def refresh_pointer_access(self) -> None:
+        pass
+
     def close_pointer_access(self) -> None:
         pass
 

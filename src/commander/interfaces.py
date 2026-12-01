@@ -39,6 +39,10 @@ class PlatformBackend(Protocol):
         """Install an opened grant, or close it and refuse."""
         ...
 
+    def refresh_pointer_access(self) -> None:
+        """Close a grant the desktop has revoked so capabilities stay current."""
+        ...
+
     def close_pointer_access(self) -> None: ...
 
 

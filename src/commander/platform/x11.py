@@ -1,7 +1,9 @@
 """X11 desktop interaction and consent-based XWayland pointer input."""
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+import os
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -56,6 +58,7 @@ class X11Desktop(DesktopInput):
         self._root: XWindow = self._display.screen().root
         self._desktop_capture = DesktopCapture()
         self._pointer: WaylandPointer | None = None
+        self._randr_monitors: bool | None = None
         self._initial_capabilities = self.capabilities
 
     def close(self) -> None:
@@ -70,7 +73,15 @@ class X11Desktop(DesktopInput):
         if self._pointer is not None:
             self._portal_pointer()
             return None
-        layout = self._display_layout()
+        if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            raise Refused(
+                "DBUS_SESSION_BUS_ADDRESS is unset. Start Commander from the desktop session "
+                "or preserve that variable in the MCP client configuration."
+            )
+        try:
+            layout = self._display_layout()
+        except error.XError as exc:
+            raise Refused(f"Could not read the XWayland display layout: {exc}") from exc
 
         def open_grant() -> PointerGrant:
             # Uses only its own D-Bus and libei connections, never the shared X display.
@@ -96,7 +107,7 @@ class X11Desktop(DesktopInput):
 
     def _display_layout(self) -> tuple[Bounds, ...]:
         get_monitors = getattr(self._root, "xrandr_get_monitors", None)
-        if get_monitors is None:
+        if get_monitors is None or not self._has_randr_monitors():
             # Keep the single-output path on XWayland servers without RandR 1.5.
             geometry = self._root.get_geometry()
             return (Bounds(x=0, y=0, width=geometry.width, height=geometry.height),)
@@ -114,6 +125,22 @@ class X11Desktop(DesktopInput):
         return tuple(
             sorted(outputs, key=lambda output: (output.x, output.y, output.width, output.height))
         )
+
+    def refresh_pointer_access(self) -> None:
+        if self._pointer is None:
+            return
+        # A revoked grant fails this check, which closes it and resets the capabilities.
+        with suppress(Refused):
+            self._portal_pointer()
+
+    def _has_randr_monitors(self) -> bool:
+        if self._randr_monitors is None:
+            supported = False
+            if self._display.has_extension("RANDR"):
+                version = self._display.xrandr_query_version()
+                supported = (version.major_version, version.minor_version) >= (1, 5)
+            self._randr_monitors = supported
+        return self._randr_monitors
 
     def close_pointer_access(self) -> None:
         if self._pointer is None:
@@ -144,6 +171,17 @@ class X11Desktop(DesktopInput):
             if pointer.failed:
                 self.close_pointer_access()
             raise
+
+    def _release_pointer_button(self, button: int) -> None:
+        # Skip the portal and layout checks that guard new input. If the release cannot be
+        # sent, closing the emulated device releases its pressed buttons instead.
+        pointer = self._pointer
+        if pointer is None:
+            return
+        try:
+            pointer.release_button(button)
+        except Refused:
+            self.close_pointer_access()
 
     def perform(self, action: Action, bounds: Bounds, pointer_guard: Callable[[], None]) -> None:
         super().perform(action, bounds, pointer_guard)
@@ -340,9 +378,10 @@ class X11Desktop(DesktopInput):
 
     def button(self, button: int, *, down: bool) -> None:
         if self.capabilities.platform == "xwayland":
-            # On revocation, closing the emulated device releases its pressed buttons.
-            if self._pointer is not None or down:
-                self._send_pointer(lambda pointer: pointer.button(button, down))
+            if down:
+                self._send_pointer(lambda pointer: pointer.button(button, True))
+            elif self._pointer is not None:
+                self._release_pointer_button(button)
             return
         xtest.fake_input(self._display, X.ButtonPress if down else X.ButtonRelease, button)
         self._display.sync()
