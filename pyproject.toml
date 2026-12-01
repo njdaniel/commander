@@ -29,7 +29,13 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [dependency-groups]
-dev = ["pyright>=1.1.400,<2", "pytest>=8,<10", "ruff>=0.12,<1"]
+dev = [
+    # Type-check the Linux portal backend on every CI platform.
+    "jeepney>=0.9,<1",
+    "pyright>=1.1.400,<2",
+    "pytest>=8,<10",
+    "ruff>=0.12,<1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/commander"]
