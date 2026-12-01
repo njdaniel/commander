@@ -36,6 +36,7 @@ refuses. Treat Plasma as unsupported until an operator completes the test window
 the [local setup guide](../guides/local-setup.md) on 100% scaling. Plasma's always-on-top
 control would also allow the covered-but-focused check that COSMIC could not run. Record
 the result in a new ADR before relying on Plasma.
+[ADR 0008](0008-kde-plasma-test-window-results.md) records that check in a virtual machine.
 
 Keep shared interfaces independent of the compositor. Add compositor-specific code only
 when a verified behavior requires it, and document that tradeoff in its own ADR.
