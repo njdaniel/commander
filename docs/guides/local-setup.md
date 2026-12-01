@@ -43,7 +43,9 @@ installed and available packages. Restart the desktop session after updating tha
 
 1. Attach the test window in Commander and call `request_pointer_access`.
 2. Approve the system prompt yourself. Commander requests mouse access only. COSMIC may
-   label the local command-line process “Unknown Application”.
+   label the local command-line process “Unknown Application”. KDE Plasma shows a
+   “Remote Control Requested” prompt that also mentions keystrokes. Commander still
+   requests only the pointer.
 3. Refocus the attached window and check that `get_session_status` reports `mouse: true`
    and `focused: true`. Run the click and scroll checks on the harness before using a game.
    Cover the target with a native Wayland window and verify that input is refused.
