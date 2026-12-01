@@ -7,9 +7,9 @@ by default.
 
 | Interface | Responsibility | Alpha implementation |
 | --- | --- | --- |
-| PlatformBackend | Discover native windows, resolve identity and client geometry, check focus and pointer destination, report capabilities | Local X11, EWMH, X input focus and XTEST availability |
-| CaptureBackend | Produce pixels with dimensions for a requested display region. A future video capability will have separate lifecycle and backpressure requirements | MSS PNG capture of the focused window's on-screen client bounds |
-| InputBackend | Dispatch bounded raw keyboard and mouse events using session guards, track and release owned presses | XTEST taps, mouse move, click, and vertical scroll |
+| PlatformBackend | Discover windows, resolve identity and geometry, check focus and pointer destination, manage pointer permission | EWMH, X input focus, and XDG Remote Desktop consent on XWayland |
+| CaptureBackend | Produce pixels with dimensions for a validated game window. A future video capability will have separate lifecycle and backpressure requirements | MSS on native X11 and direct client-window capture on XWayland |
+| InputBackend | Dispatch bounded raw keyboard and mouse events using session guards, track and release owned presses | XTEST and compositor-granted libei pointer input |
 | GameAdapter | Identify a supported game window and publish supported observation fields and semantic commands | Fortress Italy executable and title policy, with an independent harness policy selected explicitly |
 | GameSession | Own attachment, configuration, stop and focus state, serialization, rate limits, action deadlines, and audit | In-process session, one native backend, per-session stop latch |
 | Observation | Record UTC capture time, window and geometry, artifact identity, and evidence-linked recognition with confidence | PNG metadata with an empty recognized-state collection |

@@ -1,9 +1,9 @@
 # Local setup and verification
 
-Commander Alpha 0.1 supports local native Linux X11 desktop interaction. Windows supports package
-installation and mock tests. Native desktop discovery, capture, and input are unavailable on
-Wayland and XWayland. The current Pop!_OS 24.04 COSMIC default session is Wayland. Use a separate native X11 desktop or a supported
-workstation for the live-game demonstration. Use Xvfb for automated tests.
+Commander Alpha 0.1 supports discovery and screenshots for focused Linux X11 and
+XWayland windows. Native X11 supports pointer and keyboard input. XWayland supports
+experimental keyboard taps with explicit opt-in and pointer input through a supported
+desktop portal. Windows supports package installation and mock tests.
 
 ```bash
 uv sync --locked --python 3.12
@@ -11,23 +11,60 @@ uv run commander platform-status
 uv run commander list-windows
 ```
 
-Commander requires a local `DISPLAY` with a single X11 screen, `XDG_SESSION_TYPE=x11`, an
-EWMH-compatible window manager, and XTEST. A nonempty `WAYLAND_DISPLAY` disables desktop access.
-Use your desktop's actual session type. If using a local authentication file, preserve `XAUTHORITY` when starting the
-client. Install the game through its legitimate distribution and run it normally in windowed
-mode. Keep it fully on screen with no overlays and use the same user for the game and Commander.
+Commander requires a local single-screen `DISPLAY` and an EWMH-compatible window manager.
+The session environment and the X server must agree on native X11 or XWayland. Native X11
+input also requires XTEST. When launching an MCP client from the desktop session, preserve
+`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY` if present, and `XAUTHORITY` if set. Install the game
+through its legitimate distribution and run it normally in windowed mode as the same user.
+
+On XWayland, the screenshot reads the attached X11 client drawable and requires focus
+before and after capture. Some graphics modes can return unusable or unavailable pixels.
+Check the resulting image before drawing conclusions about the game. Start a new
+`commander-mcp` process with `--xwayland-keyboard` to enable keyboard tests on an XWayland
+display with XTEST. First verify delivery and focus loss with the test window on your
+compositor.
+
+If XWayland runs with `-enable-ei-portal`, the first tap opens a system prompt that asks
+to allow XWayland input. Check with `ps -eo args | grep -i '[X]wayland'`. Until you approve
+it, taps are dropped even though Commander reports them as dispatched. This prompt is
+separate from Commander's mouse request. See
+[ADR 0004](../adr/0004-xwayland-keyboard-input.md).
+
+## Enable the mouse on XWayland
+
+Use a desktop with the XDG Remote Desktop portal and `libei.so.1`. Commander supports
+multiple outputs at 100% scaling when the compositor's pointer regions match the active
+XWayland monitors. After changing the display layout, request pointer access again.
+COSMIC needs a release that implements the
+[Remote Desktop portal](https://github.com/pop-os/xdg-desktop-portal-cosmic/pull/317).
+On Pop!_OS, `apt-cache policy cosmic-comp xdg-desktop-portal-cosmic xwayland` shows the
+installed and available packages. Restart the desktop session after updating that stack.
+
+1. Attach the test window in Commander and call `request_pointer_access`.
+2. Approve the system prompt yourself. Commander requests mouse access only. COSMIC may
+   label the local command-line process “Unknown Application”.
+3. Refocus the attached window and check that `get_session_status` reports `mouse: true`
+   and `focused: true`. Run the click and scroll checks on the harness before using a game.
+   Cover the target with a native Wayland window and verify that input is refused.
+
+Detaching and stopping close the portal session. Repeat permission and focus checks after
+reattaching, restarting, or revoking access from the desktop.
 
 ## Verify with the test window
 
-1. On a native X11 desktop run `uv run commander test-window` in its own terminal. A color panel
+1. On an X11 or XWayland desktop run `uv run commander test-window` in its own terminal. A color panel
    changes when it receives a mouse press or key. The window shows a count.
 2. Get its ID using `uv run commander list-windows`. Run
    `uv run commander screenshot WINDOW_ID --test-window --wait 3` and focus the harness within
    three seconds. Open the PNG at the printed artifact path.
 3. Register the MCP server with an extra `--test-window` argument for the harness.
-4. Call `list_windows`, then explicitly select the harness and call `attach_game`. Focus it,
-   take a screenshot, send a click or `left` tap, then capture again. The panel color and count
-   should change. Switch to another app and verify `press_key` and `capture_screenshot` refuse.
+4. Call `list_windows`, explicitly select the harness, and call `attach_game`. Focus it and
+   take a screenshot. With keyboard input enabled, send a `left` tap and capture again.
+   The panel color and count should change. If a system prompt appeared instead, approve it,
+   refocus the harness, and repeat the tap. With pointer input enabled, repeat with a click. On XWayland,
+   switch to a native Wayland app and verify `get_session_status` shows `focused: false` and
+   both `press_key` and `capture_screenshot` refuse. Repeat the focus check on native X11
+   with a second X11 app.
 5. Read the session ID from `get_session_status`. Latch the stop from a separate local terminal
    with `uv run commander emergency-stop SESSION_ID`. Verify further actions refuse. If the
    server used `--artifacts`, pass the same path here. The CLI returns without waiting for MCP.
@@ -47,7 +84,7 @@ xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 COMMANDER_TEST_X11=1 \
 
 From an activated local client terminal, substitute the absolute executable path under
 `.venv/bin/commander-mcp` on Linux or `.venv\Scripts\commander-mcp.exe` on Windows.
-For live input, start both tools in the same supported native desktop session.
+For live input, start both tools in the same supported desktop session.
 
 ```bash
 claude mcp add --transport stdio --scope local commander -- /absolute/path/commander-mcp
@@ -74,6 +111,7 @@ contract is tested by Commander. Client-specific image display remains a separat
 | `list_windows` | List candidate windows with identification evidence |
 | `get_session_status` | Show attach/focus state, capabilities, and stop latch location |
 | `attach_game(window_id)` / `detach_game()` | Validate an explicit selection or release and detach it |
+| `request_pointer_access` | Request mouse-only permission for the attached XWayland game through the desktop portal |
 | `get_game_capabilities` | Report the selected adapter's observation and command capabilities |
 | `capture_screenshot` | Capture the focused client area, store the PNG, and return image and evidence metadata |
 | `click(x, y, button)` / `move_mouse(x, y)` | Act at window-relative client pixels |
