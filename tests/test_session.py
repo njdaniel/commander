@@ -1,4 +1,5 @@
 import json
+import os
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -346,13 +347,17 @@ def test_release_failure_stops_session_and_closes_pointer_grant(
     assert session.status().state == "stopped"
 
 
+class UnreadableLatch(Path):
+    # Fails the same way on every OS, unlike a path under a regular file.
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        raise PermissionError("stop latch unreadable")
+
+
 def test_unreadable_stop_latch_closes_pointer_grant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     desktop = MockDesktop()
     session_id = uuid4()
-    blocker = tmp_path / "not-a-directory"
-    blocker.write_text("")
     session = GameSession(
         desktop,
         desktop,
@@ -360,7 +365,7 @@ def test_unreadable_stop_latch_closes_pointer_grant(
         FortressItaly(),
         LocalArtifacts(tmp_path, session_id),
         SessionConfig(),
-        blocker / "STOP",  # stat() raises NotADirectoryError, not FileNotFoundError
+        UnreadableLatch(tmp_path / "STOP"),
         session_id,
     )
     closed: list[str] = []
