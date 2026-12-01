@@ -15,7 +15,7 @@ from ctypes import (
 from os import close
 from select import select
 from time import monotonic
-from typing import Any
+from typing import Any, NoReturn
 
 from commander.interfaces import Refused
 from commander.models import Bounds
@@ -28,6 +28,7 @@ class EmulatedPointer:
     def __init__(self, fd: int, layout: tuple[Bounds, ...]) -> None:
         self._context: int | None = None
         self._device: int | None = None
+        self._failure: str | None = None
         self._sequence = 0
         self._layout = layout
         try:
@@ -98,13 +99,24 @@ class EmulatedPointer:
                     "No compositor pointer device matched the active, unscaled XWayland outputs."
                 )
 
+    @property
+    def failed(self) -> bool:
+        return self._failure is not None
+
+    def _fail(self, reason: str) -> NoReturn:
+        # Latch the failure: libei reports it once, and later sends would be silently dropped.
+        self._failure = reason
+        raise Refused(reason)
+
     def _read_events(self) -> None:
+        if self._failure is not None:
+            raise Refused(self._failure)
         self._dispatch(self._context)
         while event := self._get_event(self._context):
             try:
                 kind = self._event_type(event)
                 if kind == 2:  # EI_EVENT_DISCONNECT
-                    raise Refused("The compositor disconnected the pointer session.")
+                    self._fail("The compositor disconnected the pointer session.")
                 if kind == 3:  # EI_EVENT_SEAT_ADDED
                     seat = self._event_seat(event)
                     if all(self._seat_has(seat, cap) for cap in CAPABILITIES):
@@ -112,7 +124,7 @@ class EmulatedPointer:
                 if kind == 8:  # EI_EVENT_DEVICE_RESUMED
                     self._accept_device(self._event_device(event))
                 if kind in (6, 7) and self._event_device(event) == self._device:
-                    raise Refused("The compositor paused or removed the pointer device.")
+                    self._fail("The compositor paused or removed the pointer device.")
             finally:
                 self._event_unref(event)
 

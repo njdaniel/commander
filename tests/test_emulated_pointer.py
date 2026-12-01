@@ -78,3 +78,28 @@ def test_refuses_incompatible_pointer_layout(
     with pytest.raises(Refused, match="matched the active, unscaled XWayland outputs"):
         EmulatedPointer(os.open(os.devnull, os.O_RDONLY), (MAIN, SECONDARY))
     libei.ei_device_start_emulating.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "event_type, reason",
+    [(2, "disconnected"), (6, "paused or removed"), (7, "paused or removed")],
+)
+def test_lost_device_refuses_every_later_send(libei: Mock, event_type: int, reason: str) -> None:
+    advertise_regions(libei, MAIN)
+    pointer = EmulatedPointer(os.open(os.devnull, os.O_RDONLY), (MAIN,))
+    device = libei.ei_device_ref.return_value
+    libei.ei_event_get_device.return_value = device
+    libei.ei_event_get_type.return_value = event_type
+    # No events before the move; the loss arrives while the move is being sent.
+    libei.ei_get_event.side_effect = [None, 1, None]
+    try:
+        with pytest.raises(Refused, match=reason):
+            pointer.move(10, 10)
+        assert pointer.failed
+        # libei has already delivered and freed the event. The failure must still hold.
+        for later in (pointer.check_ready, lambda: pointer.button(1, True)):
+            with pytest.raises(Refused, match=reason):
+                later()
+        libei.ei_device_button_button.assert_not_called()
+    finally:
+        pointer.close()

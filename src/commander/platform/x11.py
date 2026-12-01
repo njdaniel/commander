@@ -14,7 +14,7 @@ from Xlib.xobject.drawable import Window as XWindow
 
 from commander.capture import DesktopCapture
 from commander.desktop_input import DesktopInput
-from commander.interfaces import Refused, Screenshot
+from commander.interfaces import PointerGrant, Refused, Screenshot
 from commander.models import Action, Bounds, Capabilities, Key, Move, Window
 from commander.platform.emulated_pointer import EmulatedPointer
 from commander.platform.wayland_pointer import WaylandPointer
@@ -64,17 +64,28 @@ class X11Desktop(DesktopInput):
         finally:
             self._display.close()
 
-    def request_pointer_access(self) -> None:
+    def begin_pointer_access(self) -> Callable[[], PointerGrant] | None:
         if self.capabilities.platform == "x11":
-            return
+            return None
         if self._pointer is not None:
             self._portal_pointer()
-            return
-        try:
-            pointer = WaylandPointer(self._display_layout())
-        except (DBusErrorResponse, OSError) as exc:
-            raise Refused(f"Could not open the desktop pointer portal: {exc}") from exc
-        self._pointer = pointer
+            return None
+        layout = self._display_layout()
+
+        def open_grant() -> PointerGrant:
+            # Uses only its own D-Bus and libei connections, never the shared X display.
+            try:
+                return WaylandPointer(layout)
+            except (DBusErrorResponse, OSError) as exc:
+                raise Refused(f"Could not open the desktop pointer portal: {exc}") from exc
+
+        return open_grant
+
+    def finish_pointer_access(self, grant: PointerGrant) -> None:
+        if self._pointer is not None or not isinstance(grant, WaylandPointer):
+            grant.close()
+            raise Refused("A desktop pointer grant is already active.")
+        self._pointer = grant
         self._portal_pointer()
         keyboard_limitation = (
             None if self.capabilities.keyboard else "XWayland keyboard input is unavailable."
@@ -123,6 +134,16 @@ class X11Desktop(DesktopInput):
         except (Refused, DBusErrorResponse, OSError, error.XError) as exc:
             self.close_pointer_access()
             raise Refused(f"The desktop pointer session is no longer available: {exc}") from exc
+
+    def _send_pointer(self, send: Callable[[EmulatedPointer], None]) -> None:
+        pointer = self._portal_pointer()
+        try:
+            send(pointer)
+        except Refused:
+            # A lost device would drop later input silently, so end the grant.
+            if pointer.failed:
+                self.close_pointer_access()
+            raise
 
     def perform(self, action: Action, bounds: Bounds, pointer_guard: Callable[[], None]) -> None:
         super().perform(action, bounds, pointer_guard)
@@ -280,7 +301,7 @@ class X11Desktop(DesktopInput):
 
     def move(self, x: int, y: int) -> None:
         if self.capabilities.platform == "xwayland":
-            self._portal_pointer().move(x, y)
+            self._send_pointer(lambda pointer: pointer.move(x, y))
             deadline = monotonic() + 0.2
             while monotonic() < deadline:
                 pointer = self._root.query_pointer()
@@ -321,7 +342,7 @@ class X11Desktop(DesktopInput):
         if self.capabilities.platform == "xwayland":
             # On revocation, closing the emulated device releases its pressed buttons.
             if self._pointer is not None or down:
-                self._portal_pointer().button(button, down)
+                self._send_pointer(lambda pointer: pointer.button(button, down))
             return
         xtest.fake_input(self._display, X.ButtonPress if down else X.ButtonRelease, button)
         self._display.sync()

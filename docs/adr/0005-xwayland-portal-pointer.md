@@ -21,6 +21,15 @@ The isolated Pop!_OS test used `cosmic-comp` build `0681eaf`,
 `xdg-desktop-portal-cosmic` 1.11.0, and XWayland 24.1.13. The MCP test covered consent,
 move, click, scroll, native overlay refusal, and session stop on one unscaled output.
 
+Wait for the operator's answer without holding the session lock, so status, stop, detach,
+and release calls stay responsive while the prompt is open. The portal wait touches only
+its own D-Bus and libei connections. Before installing the grant, recheck cancellation,
+stop state, and the attached window identity, and close the grant if any check fails.
+Close the grant on every path that stops the session, including a failed input release
+and an unreadable stop latch. libei reports a disconnected, paused, or removed device
+once. Latch that failure so later sends refuse instead of reaching a dead device, and
+close the grant.
+
 This replaces the XWayland pointer decision in [ADR 0004](0004-xwayland-keyboard-input.md).
 The portal API grants a desktop pointer, so the session still owns target validation.
 Use the direct `ConnectToEIS` path to check device capabilities, geometry, and removal.
